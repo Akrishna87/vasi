@@ -1,4 +1,5 @@
 import java.net.URI
+import java.security.MessageDigest
 
 plugins {
     id("com.android.application")
@@ -12,6 +13,7 @@ val buildNumber = (System.getenv("VERSION_CODE") ?: "1").toInt()
 // sherpa-onnx runs the Kokoro voice model on the phone. It is published as an AAR on GitHub
 // rather than on Maven, so fetch it once into app/libs (which git ignores).
 val sherpaVersion = "1.13.8"
+val sherpaSha256 = "633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96" // update with the version
 val sherpaAar = file("libs/sherpa-onnx-$sherpaVersion.aar")
 if (!sherpaAar.exists()) {
     sherpaAar.parentFile.mkdirs()
@@ -19,6 +21,9 @@ if (!sherpaAar.exists()) {
     logger.lifecycle("Downloading $url")
     val partial = File(sherpaAar.path + ".part")
     URI(url).toURL().openStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+    // It's native code that goes into the app: refuse anything but the file that was checked.
+    val sha256 = MessageDigest.getInstance("SHA-256").digest(partial.readBytes()).joinToString("") { "%02x".format(it) }
+    check(sha256 == sherpaSha256) { "$url has changed: its SHA-256 is $sha256, not $sherpaSha256" }
     partial.renameTo(sherpaAar)
 }
 
@@ -90,7 +95,11 @@ android {
 dependencies {
     implementation(files("libs/sherpa-onnx-$sherpaVersion.aar"))
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.apache.commons:commons-compress:1.28.0")
+    // PdfBox asks for BouncyCastle 1.72, which has known vulnerabilities.
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")
+    implementation("org.bouncycastle:bcutil-jdk15to18:1.87")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
