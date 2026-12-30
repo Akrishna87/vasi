@@ -60,7 +60,8 @@ wait_state() { # wait_state <state pattern> <seconds> <what>
 }
 
 adb wait-for-device
-adb install -r "$APK"
+if [ -f previous.apk ]; then adb install previous.apk; fi
+adb install -r "$APK" || fail "it doesn't install over the published version"
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 adb shell settings put global hide_error_dialogs 1 || true
 adb logcat -c
