@@ -14,7 +14,19 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
+
+/**
+ * Replaces [file]'s contents in one step, so a reader (or a crash partway) never sees half of
+ * them. One at a time, since a book can be opened by the screen and both services at once.
+ */
+@Synchronized
+internal fun writeAtomically(file: File, text: String) {
+    val tmp = File(file.path + ".tmp")
+    tmp.writeText(text)
+    if (!tmp.renameTo(file)) throw IOException("Couldn't save ${file.name}")
+}
 
 /** A PDF in the library: just enough to list it without loading its text. */
 data class BookEntry(
@@ -65,9 +77,10 @@ class Library(private val context: Context) {
         emptyList()
     }
 
-    private fun writeIndex(entries: List<BookEntry>) {
+    @Synchronized
+    private fun writeIndex() {
         val a = JSONArray()
-        for (e in entries) {
+        for (e in _books.value) {
             a.put(JSONObject().apply {
                 put("id", e.id)
                 put("title", e.title)
@@ -77,9 +90,7 @@ class Library(private val context: Context) {
                 put("start", e.start)
             })
         }
-        val tmp = File(indexFile.path + ".tmp")
-        tmp.writeText(a.toString())
-        tmp.renameTo(indexFile)
+        writeAtomically(indexFile, a.toString())
     }
 
     fun entry(id: String): BookEntry? = _books.value.firstOrNull { it.id == id }
@@ -90,10 +101,14 @@ class Library(private val context: Context) {
         if (!book.hasContents) {
             // Added before Vaasi found chapters: save them, and skip the front matter if
             // listening hasn't started yet.
-            file.writeText(book.toJson())
+            try {
+                writeAtomically(file, book.toJson())
+            } catch (e: IOException) {
+                return@withContext book // no room to save them; they're found again next time
+            }
             withContext(Dispatchers.Main) {
                 _books.update { list -> list.map { if (it.id == id) it.copy(start = book.start) else it } }
-                writeIndex(_books.value)
+                writeIndex()
                 if (positions.getInt(id, 0) == 0 && book.start > 0) savePosition(id, book.start)
             }
         }
@@ -109,12 +124,12 @@ class Library(private val context: Context) {
         val id = UUID.randomUUID().toString()
         val book = Book.fromPages(id, title, pdf.pages, pdf.outline)
         if (book.paragraphs.sumOf { p -> p.sentences.sumOf { it.count(Char::isLetter) } } < 20) throw NoTextException()
-        File(booksDir, "$id.json").writeText(book.toJson())
+        writeAtomically(File(booksDir, "$id.json"), book.toJson())
         // Begin at the introduction or first chapter, not the title page and contents.
         positions.edit { putInt(id, book.start) }
         val entry = BookEntry(id, title, book.pages, book.sentenceCount, System.currentTimeMillis(), book.start, book.start)
         _books.update { listOf(entry) + it }
-        writeIndex(_books.value)
+        writeIndex()
         entry
     }
 
@@ -122,7 +137,7 @@ class Library(private val context: Context) {
         File(booksDir, "$id.json").delete()
         positions.edit { remove(id) }
         _books.update { list -> list.filterNot { it.id == id } }
-        writeIndex(_books.value)
+        writeIndex()
     }
 
     fun savePosition(id: String, sentence: Int) {

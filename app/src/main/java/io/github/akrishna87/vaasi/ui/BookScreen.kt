@@ -565,7 +565,7 @@ private fun SlowTip(compact: Boolean, onDismiss: () -> Unit) {
                     if (compact) {
                         "The Studio voices speak about three times faster, and sound better too (Voices → Voice packs)."
                     } else {
-                        "Use Save as audio file (in the ⋮ menu) to prepare the whole PDF ahead and listen without pauses."
+                        "Convert it to audio first to listen without pauses."
                     },
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),

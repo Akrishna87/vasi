@@ -81,7 +81,7 @@ class Packs(private val context: Context, private val scope: CoroutineScope) {
     }
 
     fun delete(pack: VoicePack) {
-        Tts.unload(pack)
+        scope.launch { Tts.unload(pack) }
         dir(pack).deleteRecursively()
         set(pack, PackState.NotInstalled)
     }
@@ -118,8 +118,10 @@ class Packs(private val context: Context, private val scope: CoroutineScope) {
         val (status, done, total) = row
         when (status) {
             DownloadManager.STATUS_SUCCESSFUL -> {
-                prefs.edit { remove("download_${pack.id}") }
+                // Forgotten only once unpacked, so if Android closes the app partway the next
+                // launch unpacks it rather than leaving it behind and downloading it again.
                 install(pack)
+                prefs.edit { remove("download_${pack.id}") }
             }
             DownloadManager.STATUS_FAILED -> {
                 prefs.edit { remove("download_${pack.id}") }

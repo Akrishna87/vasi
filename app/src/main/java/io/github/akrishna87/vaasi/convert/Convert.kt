@@ -2,12 +2,15 @@ package io.github.akrishna87.vaasi.convert
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.akrishna87.vaasi.VoiceChoice
+import io.github.akrishna87.vaasi.writeAtomically
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.io.IOException
 
 /** Where a book's conversion to audio stands, for the screens and the player. */
 data class AudioStatus(
@@ -32,6 +35,8 @@ data class AudioStatus(
  * runs in [ConvertService]; this keeps the queue and each book's [AudioStatus].
  */
 object Convert {
+    private const val TAG = "VaasiConvert"
+
     /** Sentences per segment file: small, so a listener close behind never waits long. */
     const val SEGMENT_SENTENCES = 8
     const val SAMPLE_RATE = 24_000
@@ -84,18 +89,15 @@ object Convert {
     internal fun save(context: Context, bookId: String, conversion: Conversion) {
         val f = indexFile(context, bookId)
         f.parentFile?.mkdirs()
-        val tmp = File(f.path + ".tmp")
-        tmp.writeText(conversion.toJson())
-        tmp.renameTo(f)
+        writeAtomically(f, conversion.toJson())
         update(bookId) { it.copy(conversion = conversion) }
     }
-
-    fun sizeBytes(context: Context, bookId: String): Long =
-        dir(context, bookId).listFiles().orEmpty().sumOf { it.length() }
 
     // ---- Queue ------------------------------------------------------------------------------
 
     internal fun next(): String? = synchronized(queue) { queue.firstOrNull() }
+
+    internal fun isQueued(bookId: String) = synchronized(queue) { bookId in queue }
 
     internal fun done(bookId: String) {
         synchronized(queue) { queue.remove(bookId) }
@@ -112,23 +114,40 @@ object Convert {
             }
         }
         dir(context, bookId).mkdirs()
-        pendingFile(context, bookId).writeText("1")
+        try {
+            pendingFile(context, bookId).createNewFile()
+        } catch (e: IOException) {
+            Log.w(TAG, "No room to note the conversion; it won't resume by itself", e)
+        }
         update(bookId) { it.copy(queued = true, error = null) }
-        ContextCompat.startForegroundService(
-            context,
-            Intent(context, ConvertService::class.java).setAction(ConvertService.ACTION_PUMP)
-                .putExtra(ConvertService.EXTRA_SWITCH, first),
-        )
+        try {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, ConvertService::class.java).setAction(ConvertService.ACTION_PUMP)
+                    .putExtra(ConvertService.EXTRA_SWITCH, first),
+            )
+        } catch (e: IllegalStateException) {
+            // Android 12+ won't start this from the background, such as when a long PDF
+            // finishes importing after the listener has switched to another app.
+            Log.w(TAG, "Couldn't start converting", e)
+            notStarted(bookId)
+        }
+    }
+
+    /** Android refused to run the conversion now: say so, and let the listener continue it. */
+    internal fun notStarted(bookId: String) {
+        done(bookId)
+        update(bookId) {
+            it.copy(queued = false, saveWhenDone = false, error = "Android paused the conversion for now. Tap Continue converting to carry on.")
+        }
     }
 
     /** Stops converting [bookId] for now; what's done is kept. */
     fun pause(context: Context, bookId: String) {
-        synchronized(queue) { queue.remove(bookId) }
+        done(bookId)
         pendingFile(context, bookId).delete()
         update(bookId) { it.copy(queued = false, saveWhenDone = false) }
-        context.startService(
-            Intent(context, ConvertService::class.java).setAction(ConvertService.ACTION_STOP).putExtra(ConvertService.EXTRA_BOOK, bookId),
-        )
+        ConvertService.instance?.cancel(bookId)
     }
 
     /** Throws the audio away (and stops converting it). */

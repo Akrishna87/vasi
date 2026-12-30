@@ -62,14 +62,13 @@ object Tts {
         lock.withLock { withContext(Dispatchers.Default) { load(dir, pack) } }
     }
 
-    fun unload(pack: VoicePack) {
-        if (loadedPack == pack.id && lock.tryLock()) {
-            try {
+    /** Frees [pack]'s memory if it's loaded, once any speech being made with it is done. */
+    suspend fun unload(pack: VoicePack) {
+        lock.withLock {
+            if (loadedPack == pack.id) {
                 engine?.release()
                 engine = null
                 loadedPack = null
-            } finally {
-                lock.unlock()
             }
         }
     }

@@ -49,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.channels.SendChannel
@@ -161,7 +160,7 @@ class ReaderService : Service() {
     override fun onDestroy() {
         instance = null
         job?.cancel()
-        releaseTrack()
+        releaseTrack(track)
         abandonFocus()
         releaseWakeLock()
         unregisterNoisy()
@@ -196,6 +195,7 @@ class ReaderService : Service() {
 
     fun pause() {
         paused = true
+        resumeOnFocusGain = false // paused on purpose, even if a call already had: stay paused
         synchronized(trackLock) { track?.pause() }
         releaseWakeLock()
         Reader.publish { it.copy(playing = false, waiting = false) }
@@ -229,7 +229,7 @@ class ReaderService : Service() {
     fun stopReading() {
         job?.cancel()
         job = null
-        releaseTrack()
+        releaseTrack(track)
         abandonFocus()
         releaseWakeLock()
         unregisterNoisy()
@@ -252,16 +252,21 @@ class ReaderService : Service() {
         val expressive = app.settings.settings.value.expressive
         stale = false
         val previous = job
+        previous?.cancel()
+        // Set before waiting for the voice to finish its last sentence (which can take seconds),
+        // so pausing during that wait isn't undone afterwards.
+        paused = false
+        Reader.publish { it.copy(sentence = index, playing = true, waiting = true, error = null) }
         job = scope.launch {
-            previous?.cancelAndJoin()
-            if (!requestFocus()) {
-                Reader.publish { it.copy(sentence = index, playing = false, waiting = false) }
-                return@launch
+            previous?.join()
+            if (!paused) {
+                if (!requestFocus()) {
+                    Reader.publish { it.copy(playing = false, waiting = false) }
+                    return@launch
+                }
+                acquireWakeLock()
             }
-            paused = false
             registerNoisy()
-            acquireWakeLock()
-            Reader.publish { it.copy(sentence = index, playing = true, waiting = true, error = null) }
             app.library.savePosition(b.id, index)
             try {
                 read(b, choice, speed, expressive, index)
@@ -444,7 +449,7 @@ class ReaderService : Service() {
             while (head(t) < end) delay(100)
         } finally {
             ticker?.cancel()
-            releaseTrack()
+            releaseTrack(audio) // only its own: a skip may have started the next one already
         }
     }
 
@@ -513,8 +518,8 @@ class ReaderService : Service() {
         }
     }
 
-    private fun releaseTrack() = synchronized(trackLock) {
-        track?.let {
+    private fun releaseTrack(t: AudioTrack?) = synchronized(trackLock) {
+        t?.let {
             try {
                 it.pause()
                 it.flush()
@@ -522,7 +527,7 @@ class ReaderService : Service() {
             }
             it.release()
         }
-        track = null
+        if (track === t) track = null
     }
 
     // ---- Audio focus, headphones and wake lock ---------------------------------------------
@@ -536,13 +541,11 @@ class ReaderService : Service() {
 
     private fun onFocusChange(change: Int) {
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                resumeOnFocusGain = false
-                pause()
-            }
+            AudioManager.AUDIOFOCUS_LOSS -> pause()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                resumeOnFocusGain = Reader.state.value.playing
+                val resume = resumeOnFocusGain || Reader.state.value.playing
                 pause()
+                resumeOnFocusGain = resume
             }
             AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocusGain) {
                 resumeOnFocusGain = false

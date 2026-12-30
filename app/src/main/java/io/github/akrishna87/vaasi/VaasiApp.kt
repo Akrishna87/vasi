@@ -71,7 +71,6 @@ class VaasiApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
         library = Library(this)
         packs = Packs(this, scope)
         settings = SettingsStore(this)
@@ -86,11 +85,6 @@ class VaasiApp : Application() {
         val narrator = pack.voice(s.voiceId)
         val dialogue = s.dialogueVoiceId?.let { id -> pack.voices.firstOrNull { it.id == id } }
         return VoiceChoice(pack, narrator, dialogue)
-    }
-
-    companion object {
-        lateinit var instance: VaasiApp
-            private set
     }
 }
 

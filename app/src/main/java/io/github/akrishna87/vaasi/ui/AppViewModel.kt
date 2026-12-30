@@ -64,8 +64,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 opened(entry.id)
             } catch (e: Exception) {
                 _importing.value = ImportState.Failed(e.message ?: "Couldn't read that PDF")
-            } catch (e: OutOfMemoryError) {
-                _importing.value = ImportState.Failed("That PDF is too big for this phone's memory")
+            } catch (e: VirtualMachineError) { // out of memory, or nested too deeply (a damaged PDF)
+                _importing.value = ImportState.Failed("That PDF is too big or too complex for this phone")
             }
         }
     }

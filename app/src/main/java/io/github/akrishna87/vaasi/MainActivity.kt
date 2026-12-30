@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
     /** A PDF opened with or shared to Vaasi, or a tap on the reading notification. */
     private fun handle(intent: Intent?) {
         intent ?: return
+        // Reopened from Recents: this is the old intent again, and its PDF is already here.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYING, false)) {
             openPlaying.trySend(Unit)
             return

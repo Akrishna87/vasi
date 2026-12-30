@@ -59,6 +59,7 @@ class ConvertService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Converting to audio", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Progress while Vaasi turns a PDF into audio"
@@ -72,9 +73,19 @@ class ConvertService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ServiceCompat.startForeground(
-            this, NOTIFICATION, progress("Getting ready…", null, 0f), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        val title = (current ?: Convert.next())?.let { app.library.entry(it)?.title } ?: "PDF"
+        try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION, progress(title, null, 0f), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } catch (e: IllegalStateException) {
+            // Android 15 refuses once the day's allowance is used up, until the app is opened again.
+            Log.w(TAG, "Not allowed to run in the foreground now", e)
+            job?.cancel()
+            stopQueue()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_PUMP -> {
                 // The book being listened to jumps the queue, even if another is converting.
@@ -82,21 +93,25 @@ class ConvertService : Service() {
                 if (intent.getBooleanExtra(EXTRA_SWITCH, false) && current != null && current != first) job?.cancel()
                 pump()
             }
-            ACTION_STOP -> {
-                val id = intent.getStringExtra(EXTRA_BOOK)
-                if (id != null && id == current) job?.cancel()
+            ACTION_PAUSE_FROM_NOTIFICATION -> {
+                intent.getStringExtra(EXTRA_BOOK)?.let { id -> Convert.pause(this, id) }
                 pump()
             }
-            ACTION_PAUSE_FROM_NOTIFICATION -> intent.getStringExtra(EXTRA_BOOK)?.let { id -> Convert.pause(this, id) }
             ACTION_SAVE -> intent.getStringExtra(EXTRA_BOOK)?.let { id -> scope.launch { saveToMusic(id); pump() } }
             else -> pump()
         }
         return START_NOT_STICKY
     }
 
+    /** Stops converting [id] if that's the book being converted; the next in the queue follows. */
+    fun cancel(id: String) {
+        if (id == current) job?.cancel()
+    }
+
     /** Starts on the next book in the queue, or stops when there's none. */
     private fun pump() {
-        if (job?.isActive == true) return
+        // A cancelled job still has to wind up; it pumps again when it's done.
+        if (job?.isCompleted == false) return
         val id = Convert.next()
         if (id == null) {
             if (Convert.status.value.values.none { it.saving }) finish()
@@ -116,7 +131,7 @@ class ConvertService : Service() {
                 val message = if (e is OutOfMemoryError) "The phone ran out of memory." else e.message ?: e.javaClass.simpleName
                 Convert.update(id) { it.copy(error = "Converting stopped: $message", saveWhenDone = false) }
             } finally {
-                Convert.update(id) { it.copy(running = false, queued = false, etaSeconds = null) }
+                Convert.update(id) { it.copy(running = false, queued = Convert.isQueued(id), etaSeconds = null) }
                 current = null
             }
         }
@@ -248,7 +263,7 @@ class ConvertService : Service() {
             val start = app.library.load(id).start
             val files = conversion.segments.filter { it.first >= start }.ifEmpty { conversion.segments }
                 .map { File(Convert.dir(this, id), it.file) }
-            val joined = File(cacheDir, "save.m4a")
+            val joined = File(cacheDir, "$id.m4a") // its own file: two books can be saved at once
             val location = withContext(Dispatchers.IO) {
                 AacReader.join(files, joined)
                 try {
@@ -297,10 +312,13 @@ class ConvertService : Service() {
     // Android 15 limits how long this kind of background work may run in a day; when it says
     // stop, stop cleanly. What's converted is kept, and Continue picks it up.
     override fun onTimeout(startId: Int, fgsType: Int) {
-        current?.let { id -> Convert.update(id) { it.copy(error = "Android paused the conversion for now. Tap Continue converting to carry on.") } }
+        stopQueue()
         job?.cancel()
         finish()
     }
+
+    /** Nothing more can be converted for now: tell every book in the queue. */
+    private fun stopQueue() = generateSequence(Convert::next).forEach(Convert::notStarted)
 
     private fun finish() {
         wakeLock?.takeIf { it.isHeld }?.release()
@@ -360,6 +378,7 @@ class ConvertService : Service() {
     }
 
     override fun onDestroy() {
+        instance = null
         wakeLock?.takeIf { it.isHeld }?.release()
         scope.cancel()
         super.onDestroy()
@@ -368,7 +387,6 @@ class ConvertService : Service() {
     companion object {
         private const val TAG = "VaasiConvert"
         const val ACTION_PUMP = "io.github.akrishna87.vaasi.CONVERT"
-        const val ACTION_STOP = "io.github.akrishna87.vaasi.CONVERT_STOP"
         const val ACTION_PAUSE_FROM_NOTIFICATION = "io.github.akrishna87.vaasi.CONVERT_PAUSE"
         const val ACTION_SAVE = "io.github.akrishna87.vaasi.SAVE_TO_MUSIC"
         const val EXTRA_BOOK = "book"
@@ -376,6 +394,11 @@ class ConvertService : Service() {
         private const val CHANNEL = "convert"
         private const val NOTIFICATION = 2
         private const val DONE_NOTIFICATION = 3
+
+        /** The running service, if there is one. */
+        @Volatile
+        var instance: ConvertService? = null
+            private set
 
         fun timeLeft(seconds: Int): String = when {
             seconds < 90 -> "about a minute left"
