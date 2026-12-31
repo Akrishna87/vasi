@@ -62,6 +62,12 @@ wait_state() { # wait_state <state pattern> <seconds> <what>
 adb wait-for-device
 if [ -f previous.apk ]; then adb install previous.apk; fi
 adb install -r "$APK" || fail "it doesn't install over the published version"
+OLD_KEY="$(dirname "$APK")/old-key.apk"
+if [ -f "$OLD_KEY" ]; then
+  said=$(adb install -r "$OLD_KEY" 2>&1) && fail "an APK signed with the old public key still installs over this one"
+  grep -q INSTALL_FAILED_UPDATE_INCOMPATIBLE <<< "$said" || fail "the old-key APK was refused for another reason: $said"
+  echo "PASS: the old public key is refused"
+fi
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 adb shell settings put global hide_error_dialogs 1 || true
 adb logcat -c

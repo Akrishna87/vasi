@@ -26,12 +26,20 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew --no-daemon --stacktrace testReleaseUnitTest assembleRelease
-      - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk Vaasi.apk
+      - name: Sign the APK
+        env:
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          built=app/build/outputs/apk/release/app-release.apk
+          bash ci/sign.sh "$built" Vaasi.apk
+          # Signed with only the old public key: the emulator test checks that phones refuse it.
+          if [ -e signing/release.p12 ]; then cp "$built" old-key.apk; fi
       - uses: actions/upload-artifact@v4
         with:
           name: Vaasi-apk
-          path: Vaasi.apk
+          path: |
+            Vaasi.apk
+            old-key.apk
 
   smoke-test:
     needs: build

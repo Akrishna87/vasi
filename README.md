@@ -69,6 +69,18 @@ test PDF read aloud by the emulator, so you can hear the voice before installing
 
 Needs Android 10 or newer.
 
+### Signing
+
+Android takes an update only from the key that signed the installed app. `signing/sideload.keystore`
+is public, so published builds are signed with a private key, `signing/release.p12`, which is locked
+with the `RELEASE_KEY_PASSWORD` repository secret. `signing/rotation.lineage` tells phones that it
+took over from the old key, so installed copies update in place and then refuse the old key.
+
+To set it up once, add the secret (at least 20 random characters, and keep a copy in a password
+manager: without it no more updates can be made), then run the
+[Signing key](https://github.com/Akrishna87/vasi/actions/workflows/signing-key.yml) workflow. Until
+then, builds use the old key.
+
 ## Not yet
 
 - **Other languages.** Kokoro v1.0 (the Studio pack) already has Hindi, Spanish, French,
